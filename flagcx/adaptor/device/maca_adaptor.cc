@@ -149,7 +149,9 @@ flagcxResult_t macaAdaptorDeviceMalloc(void **ptr, size_t size,
     DEVCHECK(mcMallocManaged(ptr, size, mcMemAttachGlobal));
   } else {
     if (stream == NULL) {
-      DEVCHECK(mcMalloc(ptr, size));
+      // Default Device API kernels publish and poll IPC-imported memory.
+      // Native stream memops do not accept this allocation in the CI SDK.
+      DEVCHECK(mcExtMallocWithFlags(ptr, size, mcDeviceMallocFinegrained));
     } else {
       DEVCHECK(mcMallocAsync(ptr, size, stream->base));
     }
@@ -215,7 +217,9 @@ flagcxResult_t macaAdaptorGdrMemAlloc(void **ptr, size_t size,
     return flagcxInvalidArgument;
   }
   if (!flagcxParamVmmEnable()) {
-    DEVCHECK(mcMalloc(ptr, size));
+    // flagcxMemAlloc uses this route in hetero mode, including Device API
+    // payload and signal buffers. Share the finegrained IPC allocation policy.
+    FLAGCXCHECK(macaAdaptorDeviceMalloc(ptr, size, flagcxMemDevice, NULL));
     mcPointerAttribute_t attrs;
     DEVCHECK(mcPointerGetAttributes(&attrs, *ptr));
     unsigned flags = 1;
@@ -417,11 +421,19 @@ flagcxResult_t macaAdaptorStreamWaitEvent(flagcxStream_t stream,
 
 flagcxResult_t macaAdaptorEventCreate(flagcxEvent_t *event,
                                       flagcxEventType_t eventType) {
-  (*event) = NULL;
-  flagcxCalloc(event, 1);
+  if (event == NULL)
+    return flagcxInvalidArgument;
+  *event = NULL;
+  flagcxEvent_t wrapper = (flagcxEvent_t)calloc(1, sizeof(struct flagcxEvent));
+  if (wrapper == NULL)
+    return flagcxSystemError;
   const unsigned int flags =
       (eventType == flagcxEventDefault) ? mcEventDefault : mcEventDisableTiming;
-  DEVCHECK(mcEventCreateWithFlags(&((*event)->base), flags));
+  if (mcEventCreateWithFlags(&wrapper->base, flags) != mcSuccess) {
+    free(wrapper);
+    return flagcxUnhandledDeviceError;
+  }
+  *event = wrapper;
   return flagcxSuccess;
 }
 
@@ -590,11 +602,10 @@ flagcxResult_t macaAdaptorStreamWaitValue64(flagcxStream_t stream, void *addr,
   if (flags & ~FLAGCX_STREAM_WAIT_VALUE_FLUSH_REMOTE_WRITES)
     return flagcxInvalidArgument;
 
-  // The current MACA runtime does not implement the acquire/flush semantics
-  // required after a NIC or peer device writes the waited-on value.  Reject
-  // the stronger contract before calling mcStreamWaitValue64 so callers can
-  // select another path without causing a runtime error or poisoning the
-  // device context.
+  // This adaptor has no validated MACA mapping for the acquire/flush guarantee
+  // needed after a NIC or peer device publishes incoming writes. A plain GEQ
+  // wait does not establish that stronger contract. Reject it explicitly so
+  // callers can select another path; this is not a NIC capability query.
   if (flags & FLAGCX_STREAM_WAIT_VALUE_FLUSH_REMOTE_WRITES)
     return flagcxNotSupported;
 
@@ -617,7 +628,11 @@ flagcxResult_t macaAdaptorStreamWriteValue64(flagcxStream_t stream, void *addr,
   mcError_t error = mcStreamWriteValue64(
       stream->base, addr, value,
       mcStreamWriteValue_flags::MC_STREAM_WRITE_VALUE_DEFAULT);
-  return error == mcSuccess ? flagcxSuccess : flagcxUnhandledDeviceError;
+  if (error == mcSuccess)
+    return flagcxSuccess;
+  if (error == mcErrorNotSupported)
+    return flagcxNotSupported;
+  return flagcxUnhandledDeviceError;
 }
 
 flagcxResult_t
@@ -1402,6 +1417,21 @@ flagcxResult_t macaAdaptorGetAddressRange(const void *ptr, void **base,
   return flagcxSuccess;
 }
 
+static flagcxResult_t macaAdaptorDeviceMallocWithFlags(void **ptr, size_t size,
+                                                       flagcxMemType_t type,
+                                                       flagcxStream_t stream,
+                                                       unsigned int flags) {
+  if (ptr == NULL || (flags & ~FLAGCX_DEVICE_ALLOC_UNIRUNNER) != 0)
+    return flagcxInvalidArgument;
+  if (flags == FLAGCX_DEVICE_ALLOC_UNIRUNNER && type == flagcxMemDevice &&
+      stream == NULL) {
+    // Local stream/kernel control words. IPC allocations keep finegrained.
+    DEVCHECK(mcMalloc(ptr, size));
+    return flagcxSuccess;
+  }
+  return macaAdaptorDeviceMalloc(ptr, size, type, stream);
+}
+
 struct flagcxDeviceAdaptor macaAdaptor {
   "MACA",
       // Basic functions
@@ -1485,7 +1515,7 @@ struct flagcxDeviceAdaptor macaAdaptor {
       macaAdaptorSymLsaVaReserve, macaAdaptorSymLsaVaFree,
       macaAdaptorSymLsaMapBeginAt, macaAdaptorSymLsaMulticastGranularity,
       macaAdaptorSymLsaMulticastMap, macaAdaptorSymLsaMulticastBind,
-      macaAdaptorSymLsaMulticastUnbind,
+      macaAdaptorSymLsaMulticastUnbind, macaAdaptorDeviceMallocWithFlags,
 };
 
 #endif // USE_METAX_ADAPTOR

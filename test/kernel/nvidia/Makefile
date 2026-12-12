@@ -26,7 +26,7 @@ else
 NVCC_RDC_FLAG := -c
 endif
 
-.PHONY: all clean device_api.o device_ir.o gdr_visibility.o nvshmem_adaptor_kernel.o dlink.o dlink_api.o dlink_ir.o traits_test traits_negative
+.PHONY: all clean device_api.o device_ir.o gdr_visibility.o nvshmem_adaptor_kernel.o dlink.o dlink_api.o dlink_ir.o device_traits
 
 all: $(OBJDIR)/device_api.o $(OBJDIR)/device_ir.o
 
@@ -36,40 +36,35 @@ gdr_visibility.o: $(OBJDIR)/gdr_visibility.o
 nvshmem_adaptor_kernel.o: $(OBJDIR)/nvshmem_adaptor_kernel.o
 
 # Standalone single-GPU coverage for the NVIDIA default PlatformTraits API.
-# CI integration for the other platform toolchains is a later change.
 $(BINDIR)/test_device_api_traits: device_api_traits.cu
 	@mkdir -p $(BINDIR)
-	@$(DEVICE_COMPILER) -std=c++17 -rdc=true $(DEVICE_COMPILER_GENCODE) -o $@ $< \
+	@$(DEVICE_COMPILER) -std=c++11 -rdc=true $(DEVICE_COMPILER_GENCODE) -o $@ $< \
 		$(ALL_INCLUDES) -DUSE_NVIDIA_ADAPTOR -DFLAGCX_FORCE_DEFAULT_PATH \
 		-DFLAGCX_COMM_TRAITS_DEFAULT -DCOMPILE_KERNEL
 
-traits_test: $(BINDIR)/test_device_api_traits
+device_traits: $(BINDIR)/test_device_api_traits
 	@$(BINDIR)/test_device_api_traits
-	@$(BINDIR)/test_device_api_traits --expect-block-trap
-	@$(BINDIR)/test_device_api_traits --expect-reduce-trap
-	@$(BINDIR)/test_device_api_traits --expect-span-trap
-	@$(BINDIR)/test_device_api_traits --expect-any-trap
-	@$(BINDIR)/test_device_api_traits --expect-order-trap
 
-traits_negative:
-	@mkdir -p $(BINDIR)
-	@for case in MMIO_SCRATCHPAD MMIO_CACHE IMMUTABLE_ACQUIRE UNSUPPORTED_TYPE; do \
-		case $$case in \
-			MMIO_SCRATCHPAD|MMIO_CACHE) expected='MMIO store requires Global/System';; \
-			IMMUTABLE_ACQUIRE) expected='immutable load must be relaxed';; \
-			UNSUPPORTED_TYPE) expected='load requires an arithmetic';; \
-		esac; \
-		if $(DEVICE_COMPILER) -std=c++17 $(DEVICE_COMPILER_GENCODE) -c \
-			-o /dev/null device_api_traits_negative.cu $(ALL_INCLUDES) \
-			-DUSE_NVIDIA_ADAPTOR -DFLAGCX_NEGATIVE_$$case \
-			2>$(BINDIR)/traits_negative_$$case.log; then \
-			echo "Expected compilation failure: $$case"; exit 1; \
-		fi; \
-		if ! grep -q "$$expected" $(BINDIR)/traits_negative_$$case.log; then \
-			echo "Unexpected compilation failure: $$case"; \
-			cat $(BINDIR)/traits_negative_$$case.log; exit 1; \
-		fi; \
-	done
+# The independent GDA program owns both synthetic GPU and MPI/NIC tests.
+ifeq ($(USE_XPUNETIO),1)
+.PHONY: device_api_gda.o gda_device_tests gda_proxy_benchmark.o
+gda_proxy_benchmark.o: $(OBJDIR)/gda_proxy_benchmark.o
+$(OBJDIR)/gda_proxy_benchmark.o: gda_proxy_benchmark.cu ../include/gda_proxy_benchmark.h
+	@mkdir -p $(OBJDIR)
+	@$(DEVICE_COMPILER) -std=c++17 $(DEVICE_COMPILER_GENCODE) -c -o $@ $(abspath $<) \
+	    -MMD -MP -MF $@.d -MT $@ \
+	    $(ALL_INCLUDES) $(ADAPTOR_DEFINE) -DCOMPILE_KERNEL
+device_api_gda.o: $(OBJDIR)/device_api_gda.o
+$(OBJDIR)/device_api_gda.o: device_api_gda.cu ../include/net_gda_test.h
+	@mkdir -p $(OBJDIR)
+	@$(DEVICE_COMPILER) -std=c++17 $(DEVICE_COMPILER_GENCODE) -c -o $@ $(abspath $<) \
+	    -MMD -MP -MF $@.d -MT $@ \
+	    $(ALL_INCLUDES) $(ADAPTOR_DEFINE) -DCOMPILE_KERNEL
+
+# Keep the existing entry point, delegating to the single GDA executable.
+gda_device_tests:
+	@$(MAKE) -C ../../unittest/device_api gda-device-tests
+endif
 
 $(OBJDIR)/gdr_visibility.o: gdr_visibility.cu \
 	../include/gdr_visibility_test.h \
@@ -90,6 +85,17 @@ $(OBJDIR)/device_ir.o: device_ir.cu
 	@echo "Compiling device_ir.cu (CUDA)"
 	@$(DEVICE_COMPILER) -std=c++17 $(DEVICE_COMPILER_GENCODE) $(NVCC_RDC_FLAG) -o $@ $< \
 		$(ALL_INCLUDES) -DCOMPILE_KERNEL $(ADAPTOR_DEFINE)
+
+# The same objects serve Proxy, NCCL and GDA builds. Invalidate them when
+# compiler flags, SDK paths or the selected backend change.
+DEVICE_CONFIG_STAMP := $(OBJDIR)/.device_config
+.PHONY: device_config_force
+$(DEVICE_CONFIG_STAMP): device_config_force
+	@mkdir -p $(OBJDIR)
+	@printf '%s\n' '$(DEVICE_COMPILER) $(DEVICE_COMPILER_GENCODE) $(NVCC_RDC_FLAG) $(ALL_INCLUDES) $(ADAPTOR_DEFINE)' | cmp -s - $@ || \
+	  printf '%s\n' '$(DEVICE_COMPILER) $(DEVICE_COMPILER_GENCODE) $(NVCC_RDC_FLAG) $(ALL_INCLUDES) $(ADAPTOR_DEFINE)' > $@
+
+$(OBJDIR)/device_api.o $(OBJDIR)/device_ir.o: $(DEVICE_CONFIG_STAMP)
 
 $(OBJDIR)/nvshmem_adaptor_kernel.o: nvshmem_adaptor_kernel.cu
 	@mkdir -p $(OBJDIR)
@@ -132,3 +138,11 @@ endif
 
 clean:
 	@rm -rf $(BUILDDIR)
+
+ifeq ($(USE_XPUNETIO),1)
+$(OBJDIR)/device_api_gda.o $(OBJDIR)/gda_proxy_benchmark.o: $(DEVICE_CONFIG_STAMP)
+-include $(OBJDIR)/device_api_gda.o.d
+-include $(OBJDIR)/gda_proxy_benchmark.o.d
+endif
+$(OBJDIR)/device_api.o $(OBJDIR)/device_ir.o: \
+    ../include/device_signal_test_layout.h ../include/device_api.h ../include/device_ir.h

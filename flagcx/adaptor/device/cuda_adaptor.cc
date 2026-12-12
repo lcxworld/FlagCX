@@ -490,17 +490,29 @@ flagcxResult_t cudaAdaptorStreamWriteValue64(flagcxStream_t stream, void *addr,
   CUstream cuStream = (CUstream)(stream->base);
   CUresult err = cuStreamWriteValue64(cuStream, (CUdeviceptr)addr, value,
                                       CU_STREAM_WRITE_VALUE_DEFAULT);
-  return (err == CUDA_SUCCESS) ? flagcxSuccess : flagcxUnhandledDeviceError;
+  if (err == CUDA_SUCCESS)
+    return flagcxSuccess;
+  if (err == CUDA_ERROR_NOT_SUPPORTED)
+    return flagcxNotSupported;
+  return flagcxUnhandledDeviceError;
 }
 
 flagcxResult_t cudaAdaptorEventCreate(flagcxEvent_t *event,
                                       flagcxEventType_t eventType) {
-  (*event) = NULL;
-  flagcxCalloc(event, 1);
+  if (event == NULL)
+    return flagcxInvalidArgument;
+  *event = NULL;
+  flagcxEvent_t wrapper = (flagcxEvent_t)calloc(1, sizeof(struct flagcxEvent));
+  if (wrapper == NULL)
+    return flagcxSystemError;
   const unsigned int flags = (eventType == flagcxEventDefault)
                                  ? cudaEventDefault
                                  : cudaEventDisableTiming;
-  DEVCHECK(cudaEventCreateWithFlags(&((*event)->base), flags));
+  if (cudaEventCreateWithFlags(&wrapper->base, flags) != cudaSuccess) {
+    free(wrapper);
+    return flagcxUnhandledDeviceError;
+  }
+  *event = wrapper;
   return flagcxSuccess;
 }
 
@@ -1549,6 +1561,15 @@ flagcxResult_t cudaAdaptorGetAddressRange(const void *ptr, void **base,
   return flagcxSuccess;
 }
 
+static flagcxResult_t cudaAdaptorDeviceMallocWithFlags(void **ptr, size_t size,
+                                                       flagcxMemType_t type,
+                                                       flagcxStream_t stream,
+                                                       unsigned int flags) {
+  if (ptr == NULL || (flags & ~FLAGCX_DEVICE_ALLOC_UNIRUNNER) != 0)
+    return flagcxInvalidArgument;
+  return cudaAdaptorDeviceMalloc(ptr, size, type, stream);
+}
+
 struct flagcxDeviceAdaptor cudaAdaptor {
   "CUDA",
       // Basic functions
@@ -1640,6 +1661,7 @@ struct flagcxDeviceAdaptor cudaAdaptor {
       NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
       NULL, NULL, NULL, NULL, NULL,
 #endif
+      cudaAdaptorDeviceMallocWithFlags,
 };
 
 #endif // USE_NVIDIA_ADAPTOR

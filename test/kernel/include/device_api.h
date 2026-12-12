@@ -9,13 +9,21 @@
 #ifndef TEST_KERNEL_DEVICE_API_H_
 #define TEST_KERNEL_DEVICE_API_H_
 
+#include "device_signal_test_layout.h"
 #include "flagcx_kernel.h"
 
 // Intra-node AllReduce using FlagCX Device API.
+#if defined(USE_ENFLAME_ADAPTOR)
+flagcxResult_t
+launchKernelIntraAllReduce(flagcxDevMem_t devMem, flagcxDevMem_t helperMem,
+                           size_t count, flagcxDataType_t datatype,
+                           flagcxDevComm_t devComm, flagcxStream_t stream);
+#else
 flagcxResult_t launchKernelIntraAllReduce(flagcxDevMem_t devMem, size_t count,
                                           flagcxDataType_t datatype,
                                           flagcxDevComm_t devComm,
                                           flagcxStream_t stream);
+#endif
 
 // Inter-node one-sided AlltoAll (put + waitSignal + flush).
 flagcxResult_t
@@ -72,6 +80,17 @@ flagcxResult_t launchKernelNetFollowShadow(flagcxDevComm_t devComm,
 flagcxResult_t launchKernelNetMeetShadow(flagcxDevComm_t devComm,
                                          flagcxStream_t stream);
 
+// Ascend-only checked variants: the kernel reports the post-reset slot value
+// and the wait outputs to `results` so the host oracle can reject a wait that
+// a stale completion satisfied.
+flagcxResult_t launchKernelNetFollowShadowChecked(flagcxDevComm_t devComm,
+                                                  flagcxStream_t stream,
+                                                  uint64_t *results);
+
+flagcxResult_t launchKernelNetMeetShadowChecked(flagcxDevComm_t devComm,
+                                                flagcxStream_t stream,
+                                                uint64_t *results);
+
 flagcxResult_t launchKernelNetReset(flagcxDevComm_t devComm,
                                     flagcxStream_t stream, uint64_t *resultBuf);
 
@@ -92,27 +111,67 @@ flagcxResult_t launchKernelLocalPointer(flagcxDevMem_t devMem, void *rawPtr,
 
 // K2: Intra Pointer — read peer's buffer via flagcxGetIntraPointer
 // Writes peer's data into output buffer
+#if defined(USE_ENFLAME_ADAPTOR)
+flagcxResult_t launchKernelIntraPointer(flagcxDevMem_t devMem,
+                                        flagcxDevMem_t helperMem,
+                                        flagcxDevComm_t devComm, float *output,
+                                        size_t count, flagcxStream_t stream);
+#else
 flagcxResult_t launchKernelIntraPointer(flagcxDevMem_t devMem,
                                         flagcxDevComm_t devComm, float *output,
                                         size_t count, flagcxStream_t stream);
+#endif
 
 // K3: Peer Pointer (team) — read peer via flagcxGetPeerPointer(mem, off, team,
 // peer)
+#if defined(USE_ENFLAME_ADAPTOR)
+flagcxResult_t launchKernelPeerPointer(flagcxDevMem_t devMem,
+                                       flagcxDevMem_t helperMem,
+                                       flagcxDevComm_t devComm, float *output,
+                                       size_t count, flagcxStream_t stream);
+#else
 flagcxResult_t launchKernelPeerPointer(flagcxDevMem_t devMem,
                                        flagcxDevComm_t devComm, float *output,
                                        size_t count, flagcxStream_t stream);
+#endif
+
+// K5r/K6r: read-only peer pointers.  The kernel reads the peer's bytes through
+// the Window's GM-typed accessors with ReadOnly, and checks that the same
+// entry points reject WriteOnly/ReadWrite.
+// results[0] = intra read pass, results[1] = team read pass,
+// results[2] = WriteOnly/ReadWrite rejected.
+flagcxResult_t launchKernelPeerAccessReadOnly(flagcxDevMem_t devMem,
+                                              flagcxDevComm_t devComm,
+                                              int *results, size_t count,
+                                              flagcxStream_t stream);
 
 // K5: Intra Barrier Sync — write local, barrier, read peer
+#if defined(USE_ENFLAME_ADAPTOR)
+flagcxResult_t launchKernelIntraBarrierSync(flagcxDevMem_t devMem,
+                                            flagcxDevMem_t helperMem,
+                                            flagcxDevComm_t devComm,
+                                            float *output, size_t count,
+                                            flagcxStream_t stream);
+#else
 flagcxResult_t launchKernelIntraBarrierSync(flagcxDevMem_t devMem,
                                             flagcxDevComm_t devComm,
                                             float *output, size_t count,
                                             flagcxStream_t stream);
+#endif
 
 // K6: Intra Barrier Arrive/Wait — write local, arrive, wait, read peer
+#if defined(USE_ENFLAME_ADAPTOR)
+flagcxResult_t launchKernelIntraBarrierArriveWait(flagcxDevMem_t devMem,
+                                                  flagcxDevMem_t helperMem,
+                                                  flagcxDevComm_t devComm,
+                                                  float *output, size_t count,
+                                                  flagcxStream_t stream);
+#else
 flagcxResult_t launchKernelIntraBarrierArriveWait(flagcxDevMem_t devMem,
                                                   flagcxDevComm_t devComm,
                                                   float *output, size_t count,
                                                   flagcxStream_t stream);
+#endif
 
 // K7: SymPtr — test flagcxSymPtr<float> localPtr/intraPtr + arithmetic
 // results[0] = all checks pass ? 1 : 0
@@ -148,9 +207,11 @@ flagcxResult_t launchKernelTeam(flagcxDevComm_t devComm, int *results,
 flagcxResult_t launchKernelNetGetFromComm(flagcxDevComm_t devComm, int *results,
                                           flagcxStream_t stream);
 
-// K11: WaitSignal + Flush (standalone) — signal + waitSignal + flush
+// K11: per-CTA reset/signal/wait/flush. Each CTA writes four uint64_t
+// results: reset value, final value, execution marker, observed completed CTAs.
 flagcxResult_t launchKernelNetWaitSignalFlush(flagcxDevComm_t devComm,
-                                              flagcxStream_t stream);
+                                              flagcxStream_t stream,
+                                              uint64_t *results, unsigned skew);
 
 // K12: Inter Barrier — inter-node barrier stress test
 flagcxResult_t launchKernelInterBarrier(flagcxDevComm_t devComm, int *results,

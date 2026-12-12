@@ -1,0 +1,8 @@
+.git
+**/.git
+**/build
+.ci-logs
+/test-logs/
+/test-logs-mtml/
+/build-p2p-shared/
+/test/unittest/p2p/build-p2p-shared/

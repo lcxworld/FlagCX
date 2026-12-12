@@ -173,7 +173,16 @@ struct flagcxSymLsaArena;
 class flagcxWorkerPool;
 
 struct flagcxHeteroComm {
+  struct flagcxComm *ownerComm;
+  bool importsClosedConfirmed, registrationsClosed, closeLocalDone,
+      closeStarted;
+  bool netPluginHeld;
+  bool initRollbackPending;
+  struct flagcxProxyOp *rejectedGroupOps;
+  int closePhase, closeRunning;
   uint64_t startMagic;
+  bool destroyProxyComplete;
+  flagcxResult_t destroyProxyResult;
   struct flagcxMemoryStack memPermanent, memScoped;
   // List of destructors to run when comm is destructed
   struct flagcxDestructor *destructorHead;
@@ -375,6 +384,7 @@ struct flagcxHeteroComm {
   flagcxWorkerPool *workerPool;
   // Async RMA proxy state (one-sided Put/Get offload worker).
   struct flagcxRmaProxyState *rmaProxy;
+  struct flagcxFlushState *flushState; // accepted explicit transport flushes
 
   // One-sided signal / staging handle
   struct flagcxOneSideHandleInfo *signalHandle;

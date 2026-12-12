@@ -176,9 +176,18 @@ flagcxResult_t tsmicroAdaptorStreamWaitEvent(flagcxStream_t stream,
 
 flagcxResult_t tsmicroAdaptorEventCreate(flagcxEvent_t *event,
                                          flagcxEventType_t eventType) {
-  (*event) = NULL;
-  flagcxCalloc(event, 1);
-  DEVCHECK(txEventCreate(&(*event)->base));
+  if (event == NULL)
+    return flagcxInvalidArgument;
+  *event = NULL;
+  flagcxEvent_t wrapper = (flagcxEvent_t)calloc(1, sizeof(struct flagcxEvent));
+  if (wrapper == NULL)
+    return flagcxSystemError;
+  (void)eventType;
+  if (txEventCreate(&wrapper->base) != TX_SUCCESS) {
+    free(wrapper);
+    return flagcxUnhandledDeviceError;
+  }
+  *event = wrapper;
   return flagcxSuccess;
 }
 
@@ -401,6 +410,16 @@ flagcxResult_t tsmicroAdaptorSymMulticastFree(void *) {
   return flagcxNotSupported;
 }
 
+static flagcxResult_t tsmicroAdaptorDeviceMallocWithFlags(void **ptr,
+                                                          size_t size,
+                                                          flagcxMemType_t type,
+                                                          flagcxStream_t stream,
+                                                          unsigned int flags) {
+  if (ptr == NULL || (flags & ~FLAGCX_DEVICE_ALLOC_UNIRUNNER) != 0)
+    return flagcxInvalidArgument;
+  return tsmicroAdaptorDeviceMalloc(ptr, size, type, stream);
+}
+
 struct flagcxDeviceAdaptor tsmicroAdaptor {
   "TSM",
       // Basic functions
@@ -478,7 +497,9 @@ struct flagcxDeviceAdaptor tsmicroAdaptor {
       NULL, NULL,
       // Preserve the legacy collective receive acquire until this platform
       // explicitly documents a coherent GPUDirect WRITE path.
-      FLAGCX_GDR_WRITE_REQUIRES_FLUSH,
+      FLAGCX_GDR_WRITE_REQUIRES_FLUSH, FLAGCX_GDR_DEVICE_UNKNOWN, NULL, NULL,
+      NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+      NULL, NULL, NULL, NULL, NULL, tsmicroAdaptorDeviceMallocWithFlags,
 };
 
 #endif // USE_TSM_ADAPTOR

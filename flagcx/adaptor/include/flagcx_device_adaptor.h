@@ -28,6 +28,9 @@ typedef enum {
   FLAGCX_GDR_DEVICE_METAX = 2,
   FLAGCX_GDR_DEVICE_DU = 3,
   FLAGCX_GDR_DEVICE_PPU = 4,
+  FLAGCX_GDR_DEVICE_ASCEND = 5,
+  FLAGCX_GDR_DEVICE_ILUVATAR = 6,
+  FLAGCX_GDR_DEVICE_MUSA = 7,
 } flagcxGdrDeviceFamily_t;
 
 // C-compatible typedef matching the C++ using alias in dlsymbols.h.
@@ -42,6 +45,13 @@ typedef enum {
   FLAGCX_STREAM_WAIT_VALUE_DEFAULT = 0,
   FLAGCX_STREAM_WAIT_VALUE_FLUSH_REMOTE_WRITES = 1 << 0,
 } flagcxStreamWaitValueFlags_t;
+
+// Allocation purposes, not vendor flags or capability guarantees. UNIRUNNER
+// selects storage for local executor control words, never shared IPC buffers.
+typedef enum {
+  FLAGCX_DEVICE_ALLOC_DEFAULT = 0,
+  FLAGCX_DEVICE_ALLOC_UNIRUNNER = 1u << 0,
+} flagcxDeviceAllocFlags_t;
 
 // Candidate routes for registering a VMM-backed allocation. The common layer
 // intersects these device capabilities with the selected net adaptor and its
@@ -442,6 +452,16 @@ struct flagcxDeviceAdaptor_latest {
                                         const void *source, size_t size);
   flagcxResult_t (*symLsaMulticastUnbind)(void *mcHandle, size_t offset,
                                           size_t size);
+
+  // Latest-only allocation policy, implemented by all built-in adaptors.
+  // The loader installs a deviceMalloc-compatible callback for v1 plugins.
+  // TODO: Revisit this API and its allocation-policy semantics for broader
+  // buffer use cases, including internal and external allocations. The
+  // extension design is not settled; current purposes are an initial scope.
+  flagcxResult_t (*deviceMallocWithFlags)(void **ptr, size_t size,
+                                          flagcxMemType_t type,
+                                          flagcxStream_t stream,
+                                          unsigned int flags);
 };
 
 #define flagcxDeviceAdaptor flagcxDeviceAdaptor_latest

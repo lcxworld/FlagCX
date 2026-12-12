@@ -31,14 +31,22 @@ ifneq ($(EMIT_LLVM_IR), 0)
 
 # Source (one level up — shared wrapper)
 LLVM_SRC := ../flagcx_device_wrapper_impl.h
-SYMBOLS_FILE := $(abspath ../public_symbols.txt)
+SHARED_SYMBOLS_FILE := $(abspath ../public_symbols.txt)
+SPECIAL_SYMBOLS_FILE := $(abspath special_symbols.txt)
 KLX_PUBLIC_SYMBOLS := \
+	flagcxDevInit \
 	flagcxDevCommGetIntraRank \
 	flagcxDevCommGetIntraSize \
 	flagcxGetIntraPointerC \
+	flagcxGetIntraPointerWithAccessC \
 	flagcxIntraBarrierArriveS \
 	flagcxIntraBarrierWaitS \
-	flagcxIntraBarrierSyncS
+	flagcxIntraBarrierSyncS \
+	flagcxDevSignalInc \
+	flagcxDevSignalAdd \
+	flagcxDevWaitSignal \
+	flagcxDevWaitSignalMeetShadow \
+	flagcxDevWaitCounter
 
 FLAGCX_ROOT := $(abspath ../../..)
 BUILDDIR ?= $(FLAGCX_ROOT)/build
@@ -61,12 +69,17 @@ LIBDIR := $(BUILDDIR)/lib
 INCLUDEDIR := $(BUILDDIR)/include
 
 # Output files
+MERGED_SYMBOLS_FILE := $(OBJDIR)/public_symbols.txt
 BUNDLE_BC       := $(OBJDIR)/libflagcx_device.bundle.bc
 UNOPTIMIZED_BC  := $(OBJDIR)/libflagcx_device.bc.unoptimized
 OPTIMIZED_BC    := $(OBJDIR)/libflagcx_device.bc.optimized
 LLVM_IR_FILE    := $(OBJDIR)/libflagcx_device.ll
 FINAL_BC        := $(LIBDIR)/libflagcx_device.bc
 WRAPPER_HEADER  := $(INCLUDEDIR)/flagcx_device_wrapper.h
+
+IR_PLATFORM_HEADERS := kunlunxin_platform_traits.h kunlunxin_comm_traits.h \
+	xshmem_comm_traits.h xshmem_state_layout.h
+include ../device_ir_headers.mk
 
 # Offload bundle triples emitted by the XTDK clang for this target.
 XPU_TRIPLE  := xpu-$(XPU_ARCH)-baidu-none-gnu
@@ -102,21 +115,17 @@ CLANG_FLAGS := -c -emit-llvm --xpu-device-only -O1 $(COMMON_CLANG_FLAGS)
 
 # Optimization passes — keep only the public Device IR symbols.
 OPT_PASSES := --passes=internalize,inline,globaldce \
-	-internalize-public-api-file=$(SYMBOLS_FILE)
+	-internalize-public-api-file=$(MERGED_SYMBOLS_FILE)
 IR_INPUT_BC := $(BUNDLE_BC)
 
 # ---- Build rules ----
 
 all: llvm_ir
 
-$(WRAPPER_HEADER): ../flagcx_device_wrapper.h
-	@mkdir -p $(INCLUDEDIR)
-	cp -f $< $@
-
 $(BUNDLE_BC): $(LLVM_SRC) ir_views.h
 	@mkdir -p $(OBJDIR)
 	@echo "Generating KunlunXin Device IR bundle..."
-	$(XPU_CLANG) $(CLANG_FLAGS) $(IR_DEPFLAGS) $(LLVM_SRC) -o $@
+	$(IR_RUN) $(XPU_CLANG) $(CLANG_FLAGS) $(IR_DEPFLAGS) $(LLVM_SRC) -o $@
 
 # LLVM 19 emits a plain xpu-device-only bitcode (not an offload bundle), so the
 # unbundle step is a no-op copy that keeps the rule graph intact.
@@ -124,17 +133,21 @@ $(UNOPTIMIZED_BC): $(BUNDLE_BC)
 	@echo "Copying xpu-device-only bitcode..."
 	cp -f $< $@
 
-$(OPTIMIZED_BC): $(UNOPTIMIZED_BC) $(SYMBOLS_FILE)
+$(MERGED_SYMBOLS_FILE): $(SHARED_SYMBOLS_FILE) $(SPECIAL_SYMBOLS_FILE)
+	@mkdir -p $(OBJDIR)
+	cat $^ > $@
+
+$(OPTIMIZED_BC): $(UNOPTIMIZED_BC) $(MERGED_SYMBOLS_FILE)
 	@echo "Optimizing KunlunXin Device IR..."
-	$(OPT) $(OPT_PASSES) $< -o $@
+	$(IR_RUN) $(OPT) $(OPT_PASSES) $< -o $@
 
 $(LLVM_IR_FILE): $(OPTIMIZED_BC)
-	$(OPT) -S $< -o $@
+	$(IR_RUN) $(OPT) -S $< -o $@
 
 $(FINAL_BC): $(LLVM_IR_FILE)
 	@mkdir -p $(LIBDIR)
 	@echo "Generating final bitcode..."
-	$(LLVM_AS) $< -o $@
+	$(IR_RUN) $(LLVM_AS) $< -o $@
 
 check_public_symbols: $(LLVM_IR_FILE)
 	@echo "Checking public Device IR symbols and ABI..."
@@ -149,8 +162,12 @@ check_public_symbols: $(LLVM_IR_FILE)
 			missing=1; \
 		fi; \
 	done; \
-	if ! grep -Eq "^[[:space:]]*define .*@flagcxGetIntraPointerC\\(.*i64.*i32" $(LLVM_IR_FILE); then \
-		echo "flagcxGetIntraPointerC offset must be i64"; \
+	if ! grep -Eq "^[[:space:]]*define (hidden )?ptr addrspace\\(1\\) @flagcxGetIntraPointerC\\(ptr addrspace\\(1\\)[^,]*, i64[^,]*, i32[^,)]*\\)" $(LLVM_IR_FILE); then \
+		echo "Invalid FlagCX Device IR ABI: flagcxGetIntraPointerC"; \
+		missing=1; \
+	fi; \
+	if ! grep -Eq "^[[:space:]]*define (hidden )?ptr addrspace\\(1\\) @flagcxGetIntraPointerWithAccessC\\(ptr addrspace\\(1\\)[^,]*, i64[^,]*, i32[^,]*, i32[^)]*\\)" $(LLVM_IR_FILE); then \
+		echo "Invalid FlagCX Device IR ABI: flagcxGetIntraPointerWithAccessC"; \
 		missing=1; \
 	fi; \
 	test $$missing -eq 0
@@ -164,6 +181,10 @@ llvm_ir: $(FINAL_BC) $(OPTIMIZED_BC) $(WRAPPER_HEADER) check_public_symbols
 	@echo "  Final BC:         $(FINAL_BC)"
 	@echo "  Wrapper Header:   $(WRAPPER_HEADER)"
 
+IR_PLATFORM := kunlunxin
+IR_ARCH := $(XPU_ARCH)
+IR_COMPILER := $(XPU_CLANG)
+IR_COMPILE_FLAGS := $(CLANG_FLAGS)
 include ../device_ir_dependencies.mk
 
 else
